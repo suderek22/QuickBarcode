@@ -1,0 +1,163 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Windows.Forms;
+
+internal sealed class BarcodePopup : Form
+{
+    private readonly Timer timer = new Timer { Interval = 30 };
+    private readonly Stopwatch lifetime = new Stopwatch();
+    private List<int> symbols;
+    private string caption;
+    private string error;
+    private IntPtr sourceWindow;
+
+    internal BarcodePopup()
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        TopMost = true;
+        BackColor = Color.White;
+        DoubleBuffered = true;
+        timer.Tick += delegate
+        {
+            double elapsed = lifetime.Elapsed.TotalMilliseconds;
+            if (elapsed >= 15000 ||
+                (sourceWindow != IntPtr.Zero && sourceWindow != SelectionWatcher.GetForegroundWindow()))
+                Dismiss();
+            else if (elapsed > 14500) Opacity = (15000 - elapsed) / 500;
+        };
+    }
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var parameters = base.CreateParams;
+            parameters.ExStyle |= 0x08000000 | 0x00000080; // NOACTIVATE and TOOLWINDOW
+            return parameters;
+        }
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        if (message.Msg == 0x0021) // WM_MOUSEACTIVATE
+        {
+            message.Result = new IntPtr(3); // MA_NOACTIVATE
+            return;
+        }
+        base.WndProc(ref message);
+    }
+
+    internal void Present(string value, Size size, Rectangle anchor, bool clipboard, IntPtr sourceWindow = default(IntPtr))
+    {
+        error = null;
+        symbols = null;
+        caption = (value.Length > 120 ? value.Substring(0, 120) + "…" : value).Replace("\r", " ").Replace("\n", " ").Replace("\t", " ");
+
+        try
+        {
+            if (value.Length > 4096) throw new ArgumentException("This text is too long for the barcode window.");
+            symbols = Code128.Encode(value);
+        }
+        catch (ArgumentException ex)
+        {
+            error = ex.Message;
+        }
+
+        // Clipboard notifications use the monitor under the pointer.
+        Rectangle work = (clipboard ? Screen.FromPoint(Cursor.Position) : Screen.FromRectangle(anchor)).WorkingArea;
+        int width = Math.Min(size.Width, work.Width);
+        int height = Math.Min(size.Height, work.Height);
+        int x = clipboard ? work.Right - width - 12 : anchor.Right + 8;
+        int y = clipboard ? work.Top + 12 : anchor.Top;
+        if (!clipboard && x + width > work.Right)
+            x = anchor.Left - width - 8;
+        if (!clipboard && x < work.Left)
+        {
+            x = anchor.Left;
+            y = anchor.Bottom + 8;
+            if (y + height > work.Bottom) y = anchor.Top - height - 8;
+        }
+        x = Math.Max(work.Left, Math.Min(x, work.Right - width));
+        y = Math.Max(work.Top, Math.Min(y, work.Bottom - height));
+
+        Bounds = new Rectangle(x, y, width, height);
+        Opacity = 1;
+        if (!Visible) Show();
+        Invalidate();
+        timer.Stop();
+        this.sourceWindow = sourceWindow;
+        if (clipboard || sourceWindow != IntPtr.Zero)
+        {
+            lifetime.Restart();
+            timer.Start();
+        }
+    }
+
+    internal void Dismiss()
+    {
+        timer.Stop();
+        lifetime.Reset();
+        Hide();
+        Opacity = 1;
+        symbols = null;
+        caption = null;
+        error = null;
+    }
+
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        Dismiss();
+        base.OnMouseClick(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        int width = ClientSize.Width;
+        int height = ClientSize.Height;
+        e.Graphics.DrawRectangle(Pens.LightGray, 0, 0, width - 1, height - 1);
+        var centered = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+
+        if (symbols != null)
+        {
+            // Reserve ten quiet-zone modules on both ends and use whole pixel widths.
+            int modules = ((symbols.Count - 1) * 11) + 13 + 20;
+            int scale = (width - 16) / modules;
+            if (scale > 0)
+            {
+                int x = (width - modules * scale) / 2 + 10 * scale;
+                foreach (int symbol in symbols)
+                {
+                    bool bar = true;
+                    foreach (char digit in Code128.Patterns[symbol])
+                    {
+                        int run = (digit - '0') * scale;
+                        if (bar) e.Graphics.FillRectangle(Brushes.Black, x, 12, run, height - 40);
+                        x += run;
+                        bar = !bar;
+                    }
+                }
+                TextRenderer.DrawText(e.Graphics, caption, Font,
+                    new Rectangle(8, height - 25, width - 16, 20), Color.Black, centered);
+                return;
+            }
+        }
+
+        TextRenderer.DrawText(e.Graphics, error ?? "Widen the window or use shorter text.", Font,
+            new Rectangle(10, 8, width - 20, height - 16), Color.Black,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) timer.Dispose();
+        base.Dispose(disposing);
+    }
+}
