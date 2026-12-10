@@ -17,7 +17,13 @@ internal static class QrCode
         }
         catch (DataTooLongException ex)
         {
-            throw new ArgumentException("This text is too long for a QR code.", ex);
+            throw new QrInputTooLongException(ex);
         }
     }
+}
+
+internal sealed class QrInputTooLongException : ArgumentException
+{
+    internal QrInputTooLongException(Exception inner)
+        : base("This text is too long for a QR code.", inner) { }
 }

@@ -16,10 +16,27 @@ internal static class Program
         using (var mutex = new Mutex(true, "Local\\QuickBarcode.Tray", out firstInstance))
         {
             if (!firstInstance) return;
+            AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs args)
+            {
+                var error = args.ExceptionObject as Exception;
+                if (error != null) Diagnostics.Error("Unhandled exception", error);
+            };
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs args)
+            {
+                Diagnostics.Error("Unhandled UI exception in " + Diagnostics.UiPhase, args.Exception);
+                MessageBox.Show("QuickBarcode encountered an error. See QuickBarcode.log in %LOCALAPPDATA%\\QuickBarcode.",
+                    "QuickBarcode", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            };
             AppDomain.CurrentDomain.AssemblyResolve += LoadEmbeddedAssembly;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            using (var app = new TrayApp()) Application.Run(app);
+            using (var diagnostics = new Diagnostics())
+            using (var app = new TrayApp())
+            {
+                Diagnostics.UiPhase = "idle";
+                Application.Run(app);
+            }
         }
     }
 
@@ -29,6 +46,7 @@ internal static class Program
         using (var stream = typeof(Program).Assembly.GetManifestResourceStream("QRCoder.dll"))
         using (var buffer = new MemoryStream())
         {
+            if (stream == null) throw new FileNotFoundException("Embedded QRCoder.dll is missing.");
             stream.CopyTo(buffer);
             return Assembly.Load(buffer.ToArray());
         }

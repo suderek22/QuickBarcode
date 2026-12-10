@@ -3,12 +3,18 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal sealed class BarcodePopup : Form
 {
     private readonly Timer timer = new Timer { Interval = 30 };
     private readonly Stopwatch lifetime = new Stopwatch();
+    private readonly Timer qrPoll = new Timer { Interval = 40 };
+    private readonly Stopwatch qrElapsed = new Stopwatch();
+    private Task<List<BitArray>> qrWork;
+    private Action<List<BitArray>, string> activeQr;
+    private Action<bool> nextQr;
     private List<int> symbols;
     private List<BitArray> qrModules;
 
@@ -25,6 +31,7 @@ internal sealed class BarcodePopup : Form
         TopMost = true;
         BackColor = Color.White;
         DoubleBuffered = true;
+        qrPoll.Tick += delegate { PollQr(); };
         timer.Tick += delegate
         {
             double elapsed = lifetime.Elapsed.TotalMilliseconds;
@@ -60,17 +67,117 @@ internal sealed class BarcodePopup : Form
     internal void Present(string value, BarcodeFormat format, Size size, Rectangle anchor, bool clipboard,
         IntPtr sourceWindow = default(IntPtr), bool manual = false)
     {
-        error = null;
+        nextQr = null;
+        activeQr = null;
+        IsManual = manual;
+        if (format == BarcodeFormat.QrCode && value.Length <= 4096)
+        {
+            Dismiss();
+            IsManual = manual;
+            IntPtr foreground = clipboard ? IntPtr.Zero : SelectionWatcher.GetForegroundWindow();
+            nextQr = delegate(bool encoderAvailable)
+            {
+                Action<List<BitArray>, string> completed = delegate(List<BitArray> matrix, string failure)
+                {
+                    if (foreground != IntPtr.Zero && foreground != SelectionWatcher.GetForegroundWindow())
+                    {
+                        Dismiss();
+                        return;
+                    }
+                    ShowResult(value, size, anchor, clipboard, sourceWindow, manual, matrix, failure);
+                };
+                if (encoderAvailable) StartQr(value, completed);
+                else completed(null, "QR generation timed out. See QuickBarcode.log.");
+            };
+            if (qrWork == null || !qrElapsed.IsRunning) CompleteQueue(qrWork == null);
+            return;
+        }
+
+        ShowResult(value, size, anchor, clipboard, sourceWindow, manual, null, null);
+    }
+
+    private void CompleteQueue(bool encoderAvailable)
+    {
+        Action<bool> start = nextQr;
+        nextQr = null;
+        if (start != null) start(encoderAvailable);
+    }
+
+    private void StartQr(string value, Action<List<BitArray>, string> completed)
+    {
+        activeQr = completed;
+        qrElapsed.Restart();
+        Diagnostics.QrPhase = "encoding " + value.Length + " UTF-16 code units";
+        qrWork = Task.Factory.StartNew(delegate { return QrCode.Encode(value); },
+            System.Threading.CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
+        qrPoll.Start();
+    }
+
+    private void PollQr()
+    {
+        if (!qrWork.IsCompleted)
+        {
+            if (qrElapsed.ElapsedMilliseconds < 10000) return;
+            if (qrElapsed.IsRunning)
+            {
+                qrElapsed.Stop();
+                Diagnostics.Write("QR encoder timed out; QR phase: " + Diagnostics.QrPhase + ".");
+                Diagnostics.QrPhase = "timed out";
+            }
+            var timedOut = activeQr;
+            activeQr = null;
+            if (timedOut != null)
+                timedOut(null, "QR generation timed out. See QuickBarcode.log.");
+            CompleteQueue(false);
+            return;
+        }
+
+        var completed = activeQr;
+        List<BitArray> matrix = null;
+        string failure = null;
+        if (qrWork.IsFaulted)
+        {
+            Exception cause = qrWork.Exception.GetBaseException();
+            var invalid = cause as QrInputTooLongException;
+            if (invalid != null)
+                failure = invalid.Message;
+            else
+            {
+                Diagnostics.Error("QR encoding failed", cause);
+                failure = "QR generation failed. See QuickBarcode.log.";
+            }
+        }
+        else matrix = qrWork.Result;
+
+        qrPoll.Stop();
+        qrWork = null;
+        activeQr = null;
+        Diagnostics.QrPhase = "idle";
+        if (completed != null) completed(matrix, failure);
+        CompleteQueue(true);
+    }
+
+    private void ShowResult(string value, Size size, Rectangle anchor, bool clipboard, IntPtr sourceWindow,
+        bool manual, List<BitArray> matrix, string failure)
+    {
+        Diagnostics.UiPhase = "showing barcode";
+        try { ShowBarcode(value, size, anchor, clipboard, sourceWindow, manual, matrix, failure); }
+        finally { Diagnostics.UiPhase = "idle"; }
+    }
+
+    private void ShowBarcode(string value, Size size, Rectangle anchor, bool clipboard, IntPtr sourceWindow,
+        bool manual, List<BitArray> matrix, string failure)
+    {
+        error = failure;
         symbols = null;
-        qrModules = null;
+        qrModules = matrix;
         IsManual = manual;
         caption = (value.Length > 120 ? value.Substring(0, 120) + "\u2026" : value).Replace("\r", " ").Replace("\n", " ").Replace("\t", " ");
 
         try
         {
             if (value.Length > 4096) throw new ArgumentException("This text is too long for the barcode window.");
-            if (format == BarcodeFormat.QrCode) qrModules = QrCode.Encode(value);
-            else symbols = Code128.Encode(value);
+            if (matrix == null && failure == null) symbols = Code128.Encode(value);
         }
         catch (ArgumentException ex)
         {
@@ -109,6 +216,8 @@ internal sealed class BarcodePopup : Form
 
     internal void Dismiss()
     {
+        nextQr = null;
+        activeQr = null;
         timer.Stop();
         lifetime.Reset();
         Hide();
@@ -127,6 +236,14 @@ internal sealed class BarcodePopup : Form
     }
 
     protected override void OnPaint(PaintEventArgs e)
+    {
+        string previousPhase = Diagnostics.UiPhase;
+        Diagnostics.UiPhase = qrModules == null ? "painting barcode popup" : "painting QR popup";
+        try { PaintBarcode(e); }
+        finally { Diagnostics.UiPhase = previousPhase; }
+    }
+
+    private void PaintBarcode(PaintEventArgs e)
     {
         base.OnPaint(e);
         int width = ClientSize.Width;
@@ -178,24 +295,30 @@ internal sealed class BarcodePopup : Form
         // The matrix includes the four-module quiet zone on every side.
         int modules = qrModules.Count;
         int scale = Math.Min(width - 16, height - 30) / modules;
-        if (scale == 0) return false;
+        if (scale <= 0) return false;
 
         int left = (width - modules * scale) / 2;
         int top = (height - 24 - modules * scale) / 2;
+        var darkModules = new List<Rectangle>();
         for (int row = 0; row < modules; row++)
         {
             for (int column = 0; column < modules; column++)
             {
                 if (qrModules[row][column])
-                    graphics.FillRectangle(Brushes.Black, left + column * scale, top + row * scale, scale, scale);
+                    darkModules.Add(new Rectangle(left + column * scale, top + row * scale, scale, scale));
             }
         }
+        graphics.FillRectangles(Brushes.Black, darkModules.ToArray());
         return true;
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) timer.Dispose();
+        if (disposing)
+        {
+            timer.Dispose();
+            qrPoll.Dispose();
+        }
         base.Dispose(disposing);
     }
 }
