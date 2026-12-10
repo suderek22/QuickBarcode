@@ -4,6 +4,12 @@ using System.Globalization;
 using System.IO;
 using System.Windows.Forms;
 
+internal enum BarcodeFormat
+{
+    Code128,
+    QrCode
+}
+
 internal sealed class Settings
 {
     internal const int MinWidth = 160;
@@ -12,6 +18,7 @@ internal sealed class Settings
     internal const int MaxHeight = 800;
     internal Size PopupSize = new Size(420, 120);
     internal bool ClipboardMode;
+    internal BarcodeFormat Format;
 
     internal static Settings Load(string path)
     {
@@ -23,6 +30,7 @@ internal sealed class Settings
             {
                 string[] parts = line.Split(new[] { '=' }, 2);
                 if (parts.Length != 2) continue;
+                if (parts[0] == "format") settings.Format = parts[1] == "qr" ? BarcodeFormat.QrCode : BarcodeFormat.Code128;
                 if (parts[0] == "mode") settings.ClipboardMode = parts[1] == "clipboard";
 
                 int pixels;
@@ -41,8 +49,9 @@ internal sealed class Settings
 
     internal void Save(string path)
     {
-        string contents = String.Format(CultureInfo.InvariantCulture, "mode={0}\r\nwidth={1}\r\nheight={2}\r\n",
-            ClipboardMode ? "clipboard" : "selection", PopupSize.Width, PopupSize.Height);
+        string contents = String.Format(CultureInfo.InvariantCulture, "mode={0}\r\nwidth={1}\r\nheight={2}\r\nformat={3}\r\n",
+            ClipboardMode ? "clipboard" : "selection", PopupSize.Width, PopupSize.Height,
+            Format == BarcodeFormat.QrCode ? "qr" : "code128");
         string temporary = path + ".tmp";
         File.WriteAllText(temporary, contents);
         if (File.Exists(path)) File.Replace(temporary, path, null);
@@ -61,11 +70,14 @@ internal sealed class SettingsDialog : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
-        ClientSize = new Size(335, 175);
+        ClientSize = new Size(335, 205);
 
         var mode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
         mode.Items.AddRange(new[] { "Selected text", "Clipboard changes" });
         mode.SelectedIndex = settings.ClipboardMode ? 1 : 0;
+        var format = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+        format.Items.AddRange(new[] { "Code 128", "QR code" });
+        format.SelectedIndex = settings.Format == BarcodeFormat.QrCode ? 1 : 0;
         var width = Dimension(Settings.MinWidth, Settings.MaxWidth, settings.PopupSize.Width);
         var height = Dimension(Settings.MinHeight, Settings.MaxHeight, settings.PopupSize.Height);
         var apply = new Button { Text = "Save", AutoSize = true };
@@ -75,7 +87,12 @@ internal sealed class SettingsDialog : Form
         {
             try
             {
-                save(new Settings { ClipboardMode = mode.SelectedIndex == 1, PopupSize = new Size((int)width.Value, (int)height.Value) });
+                save(new Settings
+                {
+                    ClipboardMode = mode.SelectedIndex == 1,
+                    Format = format.SelectedIndex == 1 ? BarcodeFormat.QrCode : BarcodeFormat.Code128,
+                    PopupSize = new Size((int)width.Value, (int)height.Value)
+                });
                 Close();
             }
             catch (IOException ex) { ShowSaveError(ex); }
@@ -88,13 +105,14 @@ internal sealed class SettingsDialog : Form
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         AddRow(table, 0, "Trigger", mode);
-        AddRow(table, 1, "Width (px)", width);
-        AddRow(table, 2, "Height (px)", height);
+        AddRow(table, 1, "Barcode format", format);
+        AddRow(table, 2, "Width (px)", width);
+        AddRow(table, 3, "Height (px)", height);
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
         buttons.Controls.Add(cancel);
         buttons.Controls.Add(apply);
         table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        table.Controls.Add(buttons, 0, 3);
+        table.Controls.Add(buttons, 0, 4);
         table.SetColumnSpan(buttons, 2);
         Controls.Add(table);
     }

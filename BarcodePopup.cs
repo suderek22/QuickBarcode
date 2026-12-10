@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -9,6 +10,9 @@ internal sealed class BarcodePopup : Form
     private readonly Timer timer = new Timer { Interval = 30 };
     private readonly Stopwatch lifetime = new Stopwatch();
     private List<int> symbols;
+    private List<BitArray> qrModules;
+
+    internal bool IsManual { get; private set; }
     private string caption;
     private string error;
     private IntPtr sourceWindow;
@@ -53,16 +57,20 @@ internal sealed class BarcodePopup : Form
         base.WndProc(ref message);
     }
 
-    internal void Present(string value, Size size, Rectangle anchor, bool clipboard, IntPtr sourceWindow = default(IntPtr))
+    internal void Present(string value, BarcodeFormat format, Size size, Rectangle anchor, bool clipboard,
+        IntPtr sourceWindow = default(IntPtr), bool manual = false)
     {
         error = null;
         symbols = null;
-        caption = (value.Length > 120 ? value.Substring(0, 120) + "…" : value).Replace("\r", " ").Replace("\n", " ").Replace("\t", " ");
+        qrModules = null;
+        IsManual = manual;
+        caption = (value.Length > 120 ? value.Substring(0, 120) + "\u2026" : value).Replace("\r", " ").Replace("\n", " ").Replace("\t", " ");
 
         try
         {
             if (value.Length > 4096) throw new ArgumentException("This text is too long for the barcode window.");
-            symbols = Code128.Encode(value);
+            if (format == BarcodeFormat.QrCode) qrModules = QrCode.Encode(value);
+            else symbols = Code128.Encode(value);
         }
         catch (ArgumentException ex)
         {
@@ -92,7 +100,7 @@ internal sealed class BarcodePopup : Form
         Invalidate();
         timer.Stop();
         this.sourceWindow = sourceWindow;
-        if (clipboard || sourceWindow != IntPtr.Zero)
+        if ((clipboard && !manual) || sourceWindow != IntPtr.Zero)
         {
             lifetime.Restart();
             timer.Start();
@@ -106,6 +114,8 @@ internal sealed class BarcodePopup : Form
         Hide();
         Opacity = 1;
         symbols = null;
+        qrModules = null;
+        IsManual = false;
         caption = null;
         error = null;
     }
@@ -124,6 +134,13 @@ internal sealed class BarcodePopup : Form
         e.Graphics.DrawRectangle(Pens.LightGray, 0, 0, width - 1, height - 1);
         var centered = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+
+        if (qrModules != null && DrawQrCode(e.Graphics, width, height))
+        {
+            TextRenderer.DrawText(e.Graphics, caption, Font,
+                new Rectangle(8, height - 25, width - 16, 20), Color.Black, centered);
+            return;
+        }
 
         if (symbols != null)
         {
@@ -150,9 +167,30 @@ internal sealed class BarcodePopup : Form
             }
         }
 
-        TextRenderer.DrawText(e.Graphics, error ?? "Widen the window or use shorter text.", Font,
+        TextRenderer.DrawText(e.Graphics, error ?? (qrModules != null ? "Increase the window size or use shorter text."
+                : "Widen the window or use shorter text."), Font,
             new Rectangle(10, 8, width - 20, height - 16), Color.Black,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
+    }
+
+    private bool DrawQrCode(Graphics graphics, int width, int height)
+    {
+        // The matrix includes the four-module quiet zone on every side.
+        int modules = qrModules.Count;
+        int scale = Math.Min(width - 16, height - 30) / modules;
+        if (scale == 0) return false;
+
+        int left = (width - modules * scale) / 2;
+        int top = (height - 24 - modules * scale) / 2;
+        for (int row = 0; row < modules; row++)
+        {
+            for (int column = 0; column < modules; column++)
+            {
+                if (qrModules[row][column])
+                    graphics.FillRectangle(Brushes.Black, left + column * scale, top + row * scale, scale, scale);
+            }
+        }
+        return true;
     }
 
     protected override void Dispose(bool disposing)
