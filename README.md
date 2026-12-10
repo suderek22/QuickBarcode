@@ -11,6 +11,11 @@ Run `QuickBarcode.exe` from a writable folder on Windows 10 or 11. It opens in t
 
 **Check for updates** compares the installed version with the latest stable release on GitHub. While the repository is private, set `QUICKBARCODE_GITHUB_TOKEN` in the app's environment to a token with read access to repository contents, or open [GitHub Releases](https://github.com/suderek22/QuickBarcode/releases) in a signed-in browser when prompted. Use release tags such as `v0.2.0`.
 
+QuickBarcode writes startup, exception, QR timeout, and UI hang diagnostics to
+`%LOCALAPPDATA%\QuickBarcode\QuickBarcode.log`. For a freeze, wait at least
+15 seconds before closing the app so the watchdog has time to write. The log
+records diagnostic phases and exception stacks, and omits the text being encoded.
+
 Build from source using Windows PowerShell with the built-in .NET Framework compiler.
 
 ```powershell

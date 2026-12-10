@@ -31,7 +31,7 @@ try {
         "/reference:$wpf\UIAutomationClient.dll" "/reference:$wpf\UIAutomationTypes.dll" `
         "/reference:$wpf\WindowsBase.dll" "/reference:$qrLibrary" `
         "/resource:$qrLibrary,QRCoder.dll" /resource:QRCoder.LICENSE.txt `
-        AssemblyInfo.cs Program.cs ReleaseCheck.cs SelectionWatcher.cs BarcodePopup.cs Code128.cs QrCode.cs Settings.cs ManualInputDialog.cs
+        AssemblyInfo.cs Program.cs ReleaseCheck.cs SelectionWatcher.cs BarcodePopup.cs Code128.cs QrCode.cs Settings.cs ManualInputDialog.cs Diagnostics.cs
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed ($LASTEXITCODE)." }
 }
 finally {
