@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -15,9 +16,21 @@ internal static class Program
         using (var mutex = new Mutex(true, "Local\\QuickBarcode.Tray", out firstInstance))
         {
             if (!firstInstance) return;
+            AppDomain.CurrentDomain.AssemblyResolve += LoadEmbeddedAssembly;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             using (var app = new TrayApp()) Application.Run(app);
+        }
+    }
+
+    private static Assembly LoadEmbeddedAssembly(object sender, ResolveEventArgs args)
+    {
+        if (new AssemblyName(args.Name).Name != "QRCoder") return null;
+        using (var stream = typeof(Program).Assembly.GetManifestResourceStream("QRCoder.dll"))
+        using (var buffer = new MemoryStream())
+        {
+            stream.CopyTo(buffer);
+            return Assembly.Load(buffer.ToArray());
         }
     }
 }
@@ -37,13 +50,14 @@ internal sealed class TrayApp : ApplicationContext
     private int clipboardAttempts;
     private uint clipboardSequence;
     private volatile bool exiting;
-    private SettingsDialog dialog;
+    private Form dialog;
 
     internal TrayApp()
     {
         string legacySettings = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "MouseBarcode.ini");
         settings = Settings.Load(File.Exists(settingsPath) ? settingsPath : legacySettings);
         menu = new ContextMenuStrip();
+        menu.Items.Add("Manual input", null, delegate { OpenManualInput(); });
         menu.Items.Add("Settings", null, delegate { OpenSettings(); });
         updateItem = new ToolStripMenuItem("Check for updates");
         updateItem.Click += delegate { CheckForUpdates(); };
@@ -81,9 +95,12 @@ internal sealed class TrayApp : ApplicationContext
             popup.BeginInvoke((MethodInvoker)delegate
             {
                 if (exiting || settings.ClipboardMode || dialog != null) return;
-                if (current == null) popup.Dismiss();
+                if (current == null)
+                {
+                    if (!popup.IsManual) popup.Dismiss();
+                }
                 else if (current.Window == SelectionWatcher.GetForegroundWindow())
-                    popup.Present(current.Text, settings.PopupSize, current.Bounds, false);
+                    popup.Present(current.Text, settings.Format, settings.PopupSize, current.Bounds, false);
             });
         }
         catch (InvalidOperationException) { }
@@ -138,7 +155,7 @@ internal sealed class TrayApp : ApplicationContext
     private void ReadClipboard()
     {
         clipboardRetry.Stop();
-        if (clipboardSequence != GetClipboardSequenceNumber()) return;
+        if (dialog is ManualInputDialog || clipboardSequence != GetClipboardSequenceNumber()) return;
         if (!settings.ClipboardMode &&
             (sapCopyWindow == IntPtr.Zero || sapCopyWindow != SelectionWatcher.GetForegroundWindow() || dialog != null))
             return;
@@ -146,17 +163,37 @@ internal sealed class TrayApp : ApplicationContext
         {
             string value = Clipboard.GetText(TextDataFormat.UnicodeText);
             if (value.Length == 0) popup.Dismiss();
-            else if (settings.ClipboardMode) popup.Present(value, settings.PopupSize, Rectangle.Empty, true);
+            else if (settings.ClipboardMode) popup.Present(value, settings.Format, settings.PopupSize, Rectangle.Empty, true);
             else
             {
                 Point pointer = Cursor.Position;
-                popup.Present(value, settings.PopupSize, new Rectangle(pointer, new Size(1, 1)), false, sapCopyWindow);
+                popup.Present(value, settings.Format, settings.PopupSize, new Rectangle(pointer, new Size(1, 1)), false, sapCopyWindow);
             }
         }
         catch (ExternalException)
         {
             if (--clipboardAttempts > 0) clipboardRetry.Start();
         }
+    }
+
+    private void OpenManualInput()
+    {
+        if (dialog != null)
+        {
+            dialog.Activate();
+            return;
+        }
+
+        popup.Dismiss();
+        var input = new ManualInputDialog();
+        dialog = input;
+        input.FormClosed += delegate
+        {
+            dialog = null;
+            if (!exiting && input.DialogResult == DialogResult.OK)
+                popup.Present(input.Value, settings.Format, settings.PopupSize, Rectangle.Empty, true, manual: true);
+        };
+        input.Show();
     }
 
     private void OpenSettings()
